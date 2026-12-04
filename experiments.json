@@ -1,0 +1,9 @@
+[
+  {
+    "slug": "pulsify",
+    "title": "Pulsify",
+    "icon": "🫀",
+    "added": "2026-12-04",
+    "description": "Reads your pulse from the webcam by watching the tiny colour changes in your face as blood moves through it. All in the browser — the video never leaves your device."
+  }
+]

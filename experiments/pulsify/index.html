@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pulsify — pulse from your webcam</title>
+  <meta name="description" content="Estimates your heart rate from the colour of your face in the webcam. Runs entirely in the browser.">
+  <meta name="theme-color" content="#0b0d10">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🫀</text></svg>">
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --panel: #12161b;
+      --line: #232a32;
+      --text: #d7dde3;
+      --dim: #7d8a97;
+      --pulse: #ff4d6d;
+      --ok: #7cffb2;
+      --warn: #ffc857;
+      --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 34rem; margin: 0 auto; padding: 1rem 1rem 3rem; }
+    .back { font-family: var(--mono); font-size: 0.8rem; color: var(--dim); text-decoration: none; }
+    .back:hover { color: var(--text); }
+    h1 { font-family: var(--mono); font-size: 1.5rem; margin: 1rem 0 0.25rem; letter-spacing: -0.02em; }
+    h1 span { color: var(--pulse); }
+    .lede { margin: 0 0 1.25rem; color: var(--dim); font-size: 0.95rem; }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      max-height: 60vh;
+      margin: 0 auto;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .stage video, .stage canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      transform: scaleX(-1); /* mirror, like a mirror */
+    }
+    .stage video { object-fit: cover; }
+    .placeholder {
+      position: absolute; inset: 0;
+      display: grid; place-content: center; justify-items: center; gap: 1rem;
+      padding: 1.5rem; text-align: center;
+    }
+    .placeholder p { margin: 0; color: var(--dim); font-size: 0.9rem; max-width: 22rem; }
+    .placeholder .error { color: var(--warn); }
+
+    button {
+      font: 600 0.95rem var(--mono);
+      color: var(--bg); background: var(--pulse);
+      border: 0; border-radius: 8px; padding: 0.8rem 1.4rem; cursor: pointer;
+    }
+    button:hover { filter: brightness(1.1); }
+    button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    button.quiet { background: none; color: var(--dim); border: 1px solid var(--line); padding: 0.5rem 0.9rem; font-size: 0.8rem; font-weight: 400; }
+
+    .readout {
+      display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 1rem;
+      margin: 1rem 0 0.5rem;
+    }
+    .heart { font-size: 2.4rem; line-height: 1; color: var(--pulse); transform-origin: center; will-change: transform; }
+    .heart.idle { color: var(--line); }
+    .bpm { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .bpm b { font-size: 3.2rem; font-weight: 700; letter-spacing: -0.04em; line-height: 1; }
+    .bpm small { color: var(--dim); font-size: 0.9rem; margin-left: 0.3rem; }
+    .status { margin: 0; color: var(--dim); font-size: 0.85rem; min-height: 1.3em; }
+
+    .quality { display: flex; align-items: center; gap: 0.6rem; margin: 0.75rem 0 1rem; font: 0.72rem var(--mono); color: var(--dim); }
+    .quality .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+    .quality .fill { height: 100%; width: 0%; background: var(--warn); transition: width 0.4s, background 0.4s; }
+
+    figure { margin: 0 0 1rem; }
+    figcaption { font: 0.72rem var(--mono); color: var(--dim); margin-bottom: 0.3rem; display: flex; justify-content: space-between; }
+    .plot { display: block; width: 100%; height: 90px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+
+    .meta { font: 0.72rem var(--mono); color: var(--dim); display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 1.5rem; }
+
+    details { border-top: 1px solid var(--line); padding: 0.8rem 0; font-size: 0.9rem; color: var(--dim); }
+    details summary { cursor: pointer; color: var(--text); font-family: var(--mono); font-size: 0.85rem; }
+    details p, details ul { margin: 0.6rem 0 0; }
+    details ul { padding-left: 1.2rem; }
+    .disclaimer { font-size: 0.8rem; color: var(--dim); border-top: 1px solid var(--line); padding-top: 0.8rem; margin: 0; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <a class="back" href="../../">&larr; experiments</a>
+    <h1>pulsi<span>fy</span></h1>
+    <p class="lede">Your face gets very slightly redder with every heartbeat. A webcam can see it.</p>
+
+    <div class="stage" id="stage">
+      <video id="video" playsinline muted hidden></video>
+      <canvas id="overlay" hidden></canvas>
+      <div class="placeholder" id="placeholder">
+        <button id="start">Start camera</button>
+        <p id="placeholder-text">The video is analysed on this device and never sent anywhere.</p>
+      </div>
+    </div>
+
+    <div class="readout">
+      <div class="heart idle" id="heart" aria-hidden="true">♥</div>
+      <div>
+        <div class="bpm"><b id="bpm">--</b><small>bpm</small></div>
+        <p class="status" id="status" role="status">Camera off.</p>
+      </div>
+      <button class="quiet" id="stop" hidden>Stop</button>
+    </div>
+
+    <div class="quality">
+      <span>signal</span>
+      <div class="bar"><div class="fill" id="quality"></div></div>
+      <span id="quality-label">–</span>
+    </div>
+
+    <figure>
+      <figcaption><span>pulse wave</span><span>last 10 s</span></figcaption>
+      <canvas class="plot" id="wave"></canvas>
+    </figure>
+    <figure>
+      <figcaption><span>frequency spectrum</span><span>40–200 bpm</span></figcaption>
+      <canvas class="plot" id="spectrum"></canvas>
+    </figure>
+
+    <div class="meta">
+      <span id="m-fps">fps –</span>
+      <span id="m-skin">skin –</span>
+      <span id="m-snr">snr –</span>
+      <span id="m-track">tracking –</span>
+    </div>
+
+    <details>
+      <summary>Getting a good reading</summary>
+      <ul>
+        <li>Face a window or a bright, steady light. Dim rooms and flickering screens are the usual culprits.</li>
+        <li>Fill the oval with your face and hold still for 10–15 seconds. Talking and nodding swamp the signal.</li>
+        <li>The number settles as the signal bar goes green.</li>
+      </ul>
+    </details>
+    <details>
+      <summary>How it works</summary>
+      <p>This is remote photoplethysmography (rPPG). Each heartbeat pushes blood into the skin, which absorbs a little more green light — a change of well under 1%, invisible to the eye but measurable once you average thousands of pixels.</p>
+      <p>Each frame, the skin-coloured pixels in the oval are averaged to one RGB value. The POS algorithm (Wang et al., 2017) combines the three channels so brightness changes from movement cancel and the blood-volume signal remains. A Fourier transform of the last 12 seconds then finds the dominant rhythm between 42 and 200 bpm.</p>
+    </details>
+    <p class="disclaimer">An experiment, not a medical device. Don't rely on it for anything that matters.</p>
+  </div>
+
+<script>
+'use strict';
+
+// ---------- Tunables ----------
+const FS = 30;            // resampling rate (Hz)
+const WINDOW_S = 12;      // analysis window
+const MIN_S = 6;          // data needed before a first estimate
+const BUFFER_S = 16;      // samples kept
+const BAND = [0.7, 3.33]; // 42–200 bpm
+const NFFT = 4096;        // zero-padded → 0.44 bpm bins
+const SNR_SHOW_DB = 2;    // below this the estimate is not trusted
+const SNR_GOOD_DB = 7;
+const PROC_W = 160;       // analysis frame width (px)
+
+// ---------- Elements ----------
+const $ = (id) => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), stage = $('stage');
+const proc = document.createElement('canvas');
+const pctx = proc.getContext('2d', { willReadFrequently: true });
+
+// ---------- State ----------
+let stream = null, running = false;
+let samples = [];              // { t, r, g, b } mean skin colour per frame
+let roi = { cx: 0.5, cy: 0.46, rx: 0.2, ry: 0.36 }; // normalised ellipse
+let faceDetector = null, lastDetect = 0, faceSeen = 0;
+let skinFrac = 0, lastT = -1, lastLuma = 0;
+let frameTimes = [];
+let history = [];              // recent trusted bpm candidates
+let shownBpm = null, quality = 0;
+let analysis = null;           // latest { wave, spec, peakHz, snrDb }
+let analyseTimer = null, beatPhase = 0, lastAnim = 0;
+
+// ---------- Camera ----------
+$('start').addEventListener('click', start);
+$('stop').addEventListener('click', stop);
+
+async function start() {
+  const text = $('placeholder-text');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    text.className = 'error';
+    text.textContent = 'This browser can\'t open the camera here. It needs a modern browser and an https:// (or localhost) address.';
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+    });
+  } catch (err) {
+    text.className = 'error';
+    text.textContent = err.name === 'NotAllowedError'
+      ? 'Camera permission was refused. Allow it in the address bar, then try again.'
+      : err.name === 'NotFoundError'
+        ? 'No camera found on this device.'
+        : `Couldn't open the camera (${err.name}).`;
+    return;
+  }
+  video.srcObject = stream;
+  await video.play();
+
+  const vw = video.videoWidth || 640, vh = video.videoHeight || 480;
+  stage.style.aspectRatio = `${vw} / ${vh}`;
+  proc.width = PROC_W;
+  proc.height = Math.round(PROC_W * vh / vw);
+  // Default oval: a face-shaped ellipse, whatever the frame's aspect ratio.
+  roi = { cx: 0.5, cy: 0.46, ry: 0.36, rx: 0.36 * 0.72 * vh / vw };
+
+  if ('FaceDetector' in window) {
+    try { faceDetector = new FaceDetector({ fastMode: true, maxDetectedFaces: 1 }); } catch { faceDetector = null; }
+  }
+
+  $('placeholder').hidden = true;
+  video.hidden = false; overlay.hidden = false; $('stop').hidden = false;
+  running = true;
+  reset();
+  scheduleFrame();
+  analyseTimer = setInterval(analyse, 500);
+  requestAnimationFrame(animate);
+}
+
+function stop() {
+  running = false;
+  clearInterval(analyseTimer);
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null; video.srcObject = null;
+  video.hidden = true; overlay.hidden = true; $('stop').hidden = true;
+  $('placeholder').hidden = false;
+  $('placeholder-text').className = '';
+  $('placeholder-text').textContent = 'The video is analysed on this device and never sent anywhere.';
+  reset();
+  setStatus('Camera off.');
+}
+
+function reset() {
+  samples = []; history = []; frameTimes = [];
+  shownBpm = null; quality = 0; analysis = null; lastT = -1;
+  render();
+}
+
+function scheduleFrame() {
+  if (!running) return;
+  if (video.requestVideoFrameCallback) {
+    video.requestVideoFrameCallback((now, meta) => { onFrame(meta.mediaTime); scheduleFrame(); });
+  } else {
+    requestAnimationFrame(() => { onFrame(performance.now() / 1000); scheduleFrame(); });
+  }
+}
+
+// ---------- Per-frame sampling ----------
+function onFrame(t) {
+  if (!running || video.readyState < 2) return;
+  if (t <= lastT) return;                       // same frame again
+  if (lastT >= 0 && t - lastT > 0.5) samples = []; // gap (tab hidden etc.) → start over
+  lastT = t;
+  frameTimes.push(t);
+  while (frameTimes.length && t - frameTimes[0] > 2) frameTimes.shift();
+
+  detectFace();
+
+  const W = proc.width, H = proc.height;
+  pctx.drawImage(video, 0, 0, W, H);
+  const x0 = Math.max(0, Math.floor((roi.cx - roi.rx) * W)), x1 = Math.min(W, Math.ceil((roi.cx + roi.rx) * W));
+  const y0 = Math.max(0, Math.floor((roi.cy - roi.ry) * H)), y1 = Math.min(H, Math.ceil((roi.cy + roi.ry) * H));
+  if (x1 <= x0 || y1 <= y0) return;
+  const data = pctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+  const cxp = roi.cx * W, cyp = roi.cy * H, rxp = roi.rx * W, ryp = roi.ry * H;
+
+  let sr = 0, sg = 0, sb = 0, sn = 0;   // skin-coloured pixels
+  let ar = 0, ag = 0, ab = 0, an = 0;   // every pixel in the oval
+  let i = 0;
+  for (let y = y0; y < y1; y++) {
+    const dy = (y + 0.5 - cyp) / ryp;
+    for (let x = x0; x < x1; x++, i += 4) {
+      const dx = (x + 0.5 - cxp) / rxp;
+      if (dx * dx + dy * dy > 1) continue;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      ar += r; ag += g; ab += b; an++;
+      // Skin test in chroma space — works across skin tones, ignores brightness.
+      const cb = 128 - 0.169 * r - 0.331 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.419 * g - 0.081 * b;
+      if (cb > 77 && cb < 127 && cr > 133 && cr < 173) { sr += r; sg += g; sb += b; sn++; }
+    }
+  }
+  if (!an) return;
+  skinFrac = sn / an;
+  // If almost nothing looks like skin (odd lighting / white balance), fall
+  // back to the whole oval rather than refusing to work.
+  const useSkin = skinFrac > 0.08;
+  const n = useSkin ? sn : an;
+  const r = (useSkin ? sr : ar) / n, g = (useSkin ? sg : ag) / n, b = (useSkin ? sb : ab) / n;
+
+  // A sudden jump in brightness means movement or exposure hunting — the
+  // window is contaminated, so start again.
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  if (samples.length && Math.abs(luma - lastLuma) / (lastLuma + 1) > 0.12) { samples = []; history = []; }
+  lastLuma = luma;
+
+  samples.push({ t, r, g, b });
+  while (samples.length && t - samples[0].t > BUFFER_S) samples.shift();
+}
+
+function detectFace() {
+  if (!faceDetector) return;
+  const now = performance.now();
+  if (now - lastDetect < 300) return;
+  lastDetect = now;
+  faceDetector.detect(video).then((faces) => {
+    if (!faces.length || !running) return;
+    const box = faces[0].boundingBox, vw = video.videoWidth, vh = video.videoHeight;
+    const target = {
+      cx: (box.x + box.width / 2) / vw,
+      cy: (box.y + box.height * 0.48) / vh,
+      rx: box.width * 0.4 / vw,
+      ry: box.height * 0.5 / vh,
+    };
+    const k = faceSeen ? 0.25 : 1; // ease towards the face so the oval doesn't jitter
+    for (const key in target) roi[key] += (target[key] - roi[key]) * k;
+    faceSeen = now;
+  }).catch(() => { faceDetector = null; });
+}
+
+// ---------- Signal processing ----------
+function fft(re, im, inverse) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (inverse ? 2 : -2) * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t;
+      }
+    }
+  }
+  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+
+// Linear-interpolate the unevenly timed camera samples onto a uniform grid.
+function resample(src, seconds) {
+  const tEnd = src[src.length - 1].t;
+  const span = Math.min(seconds, tEnd - src[0].t);
+  const n = Math.floor(span * FS);
+  const R = new Float64Array(n), G = new Float64Array(n), B = new Float64Array(n);
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const t = tEnd - (n - 1 - i) / FS;
+    while (j < src.length - 2 && src[j + 1].t < t) j++;
+    const a = src[j], b = src[j + 1];
+    const f = Math.min(1, Math.max(0, (t - a.t) / (b.t - a.t || 1)));
+    R[i] = a.r + (b.r - a.r) * f; G[i] = a.g + (b.g - a.g) * f; B[i] = a.b + (b.b - a.b) * f;
+  }
+  return { R, G, B, n };
+}
+
+// POS ("plane orthogonal to skin", Wang et al. 2017): in each short window,
+// normalise the channels by their mean, project onto two axes orthogonal to
+// the skin tone, and combine them so intensity changes cancel.
+function pos(R, G, B) {
+  const n = R.length, l = Math.round(1.6 * FS), out = new Float64Array(n);
+  const s1 = new Float64Array(l), s2 = new Float64Array(l);
+  for (let s = 0; s + l <= n; s++) {
+    let mr = 0, mg = 0, mb = 0;
+    for (let i = s; i < s + l; i++) { mr += R[i]; mg += G[i]; mb += B[i]; }
+    mr /= l; mg /= l; mb /= l;
+    let m1 = 0, m2 = 0;
+    for (let i = 0; i < l; i++) {
+      const r = R[s + i] / mr, g = G[s + i] / mg, b = B[s + i] / mb;
+      s1[i] = g - b; s2[i] = g + b - 2 * r;
+      m1 += s1[i]; m2 += s2[i];
+    }
+    m1 /= l; m2 /= l;
+    let v1 = 0, v2 = 0;
+    for (let i = 0; i < l; i++) { s1[i] -= m1; s2[i] -= m2; v1 += s1[i] * s1[i]; v2 += s2[i] * s2[i]; }
+    const alpha = v2 > 0 ? Math.sqrt(v1 / v2) : 0;
+    for (let i = 0; i < l; i++) out[s + i] += s1[i] + alpha * s2[i];
+  }
+  return out;
+}
+
+function analyse() {
+  if (!running) return;
+  updateMeta();
+  const span = samples.length > 1 ? samples[samples.length - 1].t - samples[0].t : 0;
+  if (span < MIN_S) {
+    analysis = null; quality = 0;
+    if (shownBpm === null) setStatus(span < 0.5 ? 'Line your face up with the oval and hold still…' : `Reading… ${Math.round(span / MIN_S * 100)}%`);
+    render();
+    return;
+  }
+  const { R, G, B, n } = resample(samples, WINDOW_S);
+  const h = pos(R, G, B);
+
+  // Spectrum: Hann window, zero-pad, FFT.
+  const re = new Float64Array(NFFT), im = new Float64Array(NFFT);
+  let mean = 0; for (let i = 0; i < n; i++) mean += h[i]; mean /= n;
+  for (let i = 0; i < n; i++) re[i] = (h[i] - mean) * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1)));
+  fft(re, im, false);
+  const hz = FS / NFFT, k0 = Math.ceil(BAND[0] / hz), k1 = Math.floor(BAND[1] / hz);
+  const spec = new Float64Array(k1 - k0 + 1);
+  let peak = 0, total = 0;
+  for (let k = k0; k <= k1; k++) {
+    const p = re[k] * re[k] + im[k] * im[k];
+    spec[k - k0] = p; total += p;
+    if (p > spec[peak]) peak = k - k0;
+  }
+  // Parabolic interpolation for a sub-bin peak.
+  let delta = 0;
+  if (peak > 0 && peak < spec.length - 1) {
+    const a = spec[peak - 1], b = spec[peak], c = spec[peak + 1], d = a - 2 * b + c;
+    if (d) delta = 0.5 * (a - c) / d;
+  }
+  const peakHz = (k0 + peak + delta) * hz;
+  // SNR: energy near the peak and its first harmonic vs. the rest of the band.
+  const half = Math.round(0.15 / hz);
+  let signal = 0;
+  for (let k = k0; k <= k1; k++) {
+    const kk = k - k0, pk = k0 + peak;
+    if (Math.abs(k - pk) <= half || Math.abs(k - 2 * pk) <= half) signal += spec[kk];
+  }
+  const snrDb = 10 * Math.log10(signal / Math.max(total - signal, 1e-12));
+
+  // Band-passed waveform for display (zero the out-of-band FFT bins).
+  const M = 512, wr = new Float64Array(M), wi = new Float64Array(M);
+  for (let i = 0; i < n && i < M; i++) wr[i] = h[i] - mean;
+  fft(wr, wi, false);
+  for (let k = 0; k <= M / 2; k++) {
+    const f = k * FS / M;
+    if (f < BAND[0] || f > BAND[1]) { wr[k] = wi[k] = 0; if (k) wr[M - k] = wi[M - k] = 0; }
+  }
+  fft(wr, wi, true);
+  const wave = wr.slice(Math.max(0, n - 10 * FS), n);
+
+  analysis = { wave, spec, peakHz, snrDb, k0, hz };
+  quality = Math.min(1, Math.max(0, (snrDb - (SNR_SHOW_DB - 4)) / (SNR_GOOD_DB - (SNR_SHOW_DB - 4))));
+
+  if (snrDb >= SNR_SHOW_DB) {
+    history.push(peakHz * 60);
+    if (history.length > 7) history.shift();
+    if (history.length >= 3) {
+      const sorted = [...history].sort((a, b) => a - b);
+      shownBpm = sorted[sorted.length >> 1];
+    }
+    setStatus(shownBpm === null ? 'Found a rhythm — confirming…'
+      : snrDb >= SNR_GOOD_DB ? 'Strong signal.' : 'Holding a reading — keep still for a steadier one.');
+  } else {
+    if (history.length) history.shift(); // let a stale reading expire
+    if (!history.length) shownBpm = null;
+    setStatus(skinFrac < 0.08 ? 'Can\'t see much skin in the oval — check the lighting.'
+      : 'Signal is too noisy — more light, less movement.');
+  }
+  render();
+}
+
+// ---------- Rendering ----------
+function setStatus(text) { if ($('status').textContent !== text) $('status').textContent = text; }
+
+function updateMeta() {
+  const fps = frameTimes.length > 1 ? (frameTimes.length - 1) / (frameTimes[frameTimes.length - 1] - frameTimes[0]) : 0;
+  $('m-fps').textContent = `fps ${fps ? fps.toFixed(0) : '–'}`;
+  $('m-skin').textContent = `skin ${(skinFrac * 100).toFixed(0)}%`;
+  $('m-snr').textContent = `snr ${analysis ? analysis.snrDb.toFixed(1) + ' dB' : '–'}`;
+  $('m-track').textContent = `tracking ${faceDetector && performance.now() - faceSeen < 2000 ? 'face' : 'fixed oval'}`;
+}
+
+function fitCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  return { ctx, w, h };
+}
+
+function render() {
+  $('bpm').textContent = shownBpm === null ? '--' : Math.round(shownBpm);
+  $('heart').classList.toggle('idle', shownBpm === null);
+  const fill = $('quality');
+  fill.style.width = `${Math.round(quality * 100)}%`;
+  const good = analysis && analysis.snrDb >= SNR_GOOD_DB, ok = analysis && analysis.snrDb >= SNR_SHOW_DB;
+  fill.style.background = good ? 'var(--ok)' : ok ? 'var(--warn)' : 'var(--dim)';
+  $('quality-label').textContent = !analysis ? '–' : good ? 'good' : ok ? 'fair' : 'weak';
+
+  // Pulse wave
+  {
+    const { ctx, w, h } = fitCanvas($('wave'));
+    if (analysis) {
+      const wave = analysis.wave;
+      let max = 1e-9; for (const v of wave) max = Math.max(max, Math.abs(v));
+      ctx.strokeStyle = ok ? '#ff4d6d' : '#7d8a97'; ctx.lineWidth = 1.5; ctx.lineJoin = 'round';
+      ctx.beginPath();
+      const total = 10 * FS;
+      for (let i = 0; i < wave.length; i++) {
+        const x = (total - wave.length + i) / (total - 1) * w;
+        const y = h / 2 - wave[i] / max * (h / 2 - 8);
+        i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+  // Spectrum
+  {
+    const { ctx, w, h } = fitCanvas($('spectrum'));
+    const lo = 40, hi = 200, xOf = (bpm) => (bpm - lo) / (hi - lo) * w;
+    ctx.font = '10px ui-monospace, Menlo, Consolas, monospace'; ctx.textAlign = 'center';
+    for (let bpm = 60; bpm < hi; bpm += 30) {
+      ctx.fillStyle = '#232a32'; ctx.fillRect(xOf(bpm), 0, 1, h - 14);
+      ctx.fillStyle = '#7d8a97'; ctx.fillText(bpm, xOf(bpm), h - 3);
+    }
+    if (analysis) {
+      const { spec, k0, hz, peakHz } = analysis;
+      let max = 1e-12; for (const v of spec) max = Math.max(max, v);
+      ctx.beginPath(); ctx.moveTo(xOf((k0 * hz) * 60), h - 14);
+      for (let i = 0; i < spec.length; i++) ctx.lineTo(xOf((k0 + i) * hz * 60), h - 14 - spec[i] / max * (h - 24));
+      ctx.lineTo(xOf((k0 + spec.length - 1) * hz * 60), h - 14); ctx.closePath();
+      ctx.fillStyle = ok ? 'rgba(255,77,109,0.25)' : 'rgba(125,138,151,0.2)'; ctx.fill();
+      ctx.strokeStyle = ok ? '#ff4d6d' : '#7d8a97'; ctx.lineWidth = 1.2; ctx.stroke();
+      if (ok) { ctx.fillStyle = '#d7dde3'; ctx.fillText(Math.round(peakHz * 60), xOf(peakHz * 60), 10); }
+    }
+  }
+}
+
+function drawOverlay() {
+  const { ctx, w, h } = fitCanvas(overlay);
+  const locked = shownBpm !== null;
+  ctx.strokeStyle = locked ? 'rgba(124,255,178,0.9)' : 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 2; ctx.setLineDash(locked ? [] : [8, 6]);
+  // The stage shares the video's aspect ratio, so normalised ROI coords map directly.
+  ctx.beginPath(); ctx.ellipse(roi.cx * w, roi.cy * h, roi.rx * w, roi.ry * h, 0, 0, 2 * Math.PI); ctx.stroke();
+}
+
+function animate(now) {
+  if (!running) { $('heart').style.transform = ''; return; }
+  const dt = Math.min(0.1, (now - lastAnim) / 1000 || 0); lastAnim = now;
+  drawOverlay();
+  if (shownBpm !== null) {
+    beatPhase = (beatPhase + dt * shownBpm / 60) % 1;
+    $('heart').style.transform = `scale(${1 + 0.28 * Math.exp(-beatPhase * 7)})`;
+  } else {
+    $('heart').style.transform = '';
+  }
+  requestAnimationFrame(animate);
+}
+
+window.addEventListener('resize', render);
+render();
+</script>
+</body>
+</html>
