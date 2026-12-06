@@ -1,5 +1,12 @@
 [
   {
+    "slug": "unreflect",
+    "title": "Unreflect",
+    "icon": "🪟",
+    "added": "2026-12-06",
+    "description": "Splits a photo taken through a window into two: the scene behind the glass and the reflection on it. A neural network running in the browser — the photo never leaves your device."
+  },
+  {
     "slug": "pulsify",
     "title": "Pulsify",
     "icon": "🫀",

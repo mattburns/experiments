@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Unreflect — split a window photo into scene and reflection</title>
+  <meta name="description" content="Separates a photo taken through glass into the scene behind it and the reflection on it. Runs entirely in the browser.">
+  <meta name="theme-color" content="#0b0d10">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🪟</text></svg>">
+  <style>
+    :root {
+      --bg: #0b0d10;
+      --panel: #12161b;
+      --line: #232a32;
+      --text: #d7dde3;
+      --dim: #7d8a97;
+      --glass: #7fd6ff;
+      --warn: #ffc857;
+      --mono: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 52rem; margin: 0 auto; padding: 1rem 1rem 3rem; }
+    .back { font-family: var(--mono); font-size: 0.8rem; color: var(--dim); text-decoration: none; }
+    .back:hover { color: var(--text); }
+    h1 { font-family: var(--mono); font-size: 1.5rem; margin: 1rem 0 0.25rem; letter-spacing: -0.02em; }
+    h1 span { color: var(--glass); }
+    .lede { margin: 0 0 1.25rem; color: var(--dim); font-size: 0.95rem; max-width: 36rem; }
+
+    button, .button {
+      font: 600 0.95rem var(--mono);
+      color: var(--bg); background: var(--glass);
+      border: 0; border-radius: 8px; padding: 0.8rem 1.4rem; cursor: pointer;
+      display: inline-block; text-decoration: none;
+    }
+    button:hover, .button:hover { filter: brightness(1.1); }
+    button:focus-visible, .button:focus-visible, select:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+    button.quiet, .button.quiet {
+      background: none; color: var(--dim); border: 1px solid var(--line);
+      padding: 0.5rem 0.9rem; font-size: 0.8rem; font-weight: 400;
+    }
+    button.quiet:hover, .button.quiet:hover { color: var(--text); filter: none; }
+    button:disabled { opacity: 0.5; cursor: default; }
+
+    .drop {
+      display: grid; place-content: center; justify-items: center; gap: 0.9rem;
+      min-height: 15rem; padding: 2rem 1.5rem; text-align: center;
+      background: var(--panel); border: 1px dashed var(--line); border-radius: 10px;
+    }
+    .drop.over { border-color: var(--glass); }
+    .drop p { margin: 0; color: var(--dim); font-size: 0.9rem; max-width: 24rem; }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+    .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 1rem; margin: 0 0 0.75rem; }
+    .bar .spacer { flex: 1; }
+    label.field { font: 0.75rem var(--mono); color: var(--dim); display: flex; align-items: center; gap: 0.5rem; }
+    select {
+      font: 0.8rem var(--mono); color: var(--text); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.5rem;
+    }
+
+    .status { margin: 0 0 0.75rem; color: var(--dim); font-size: 0.85rem; min-height: 1.3em; }
+    .status.error { color: var(--warn); }
+    .progress { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: 0 0 1rem; }
+    .progress i { display: block; height: 100%; width: 0%; background: var(--glass); transition: width 0.2s; }
+    .progress.busy i { width: 30%; animation: slide 1.2s ease-in-out infinite alternate; }
+    @keyframes slide { from { margin-left: 0; } to { margin-left: 70%; } }
+    @media (prefers-reduced-motion: reduce) { .progress.busy i { animation: none; width: 100%; opacity: 0.5; } }
+
+    figure { margin: 0 0 1.5rem; }
+    figcaption {
+      font: 0.72rem var(--mono); color: var(--dim); margin-bottom: 0.4rem;
+      display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;
+    }
+    figcaption .tools { display: flex; align-items: center; gap: 0.75rem; }
+    figcaption label { display: flex; align-items: center; gap: 0.35rem; cursor: pointer; }
+
+    .frame {
+      position: relative; margin: 0 auto; max-width: 100%;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    }
+    .frame canvas { display: block; width: 100%; height: auto; }
+    .frame.pending canvas { opacity: 0.35; }
+    .compare #before { position: absolute; inset: 0; height: 100%; }
+    .compare .divider {
+      position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px;
+      background: var(--glass); pointer-events: none;
+    }
+    .compare .divider::after {
+      content: '◂ ▸'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+      font: 0.7rem var(--mono); white-space: nowrap; color: var(--bg); background: var(--glass);
+      padding: 0.25rem 0.45rem; border-radius: 999px;
+    }
+    .compare input[type=range] {
+      position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+      opacity: 0; cursor: ew-resize; touch-action: pan-y;
+    }
+    .compare:focus-within { outline: 2px solid var(--text); outline-offset: 2px; }
+    .tag {
+      position: absolute; top: 0.5rem; font: 0.68rem var(--mono); color: var(--text);
+      background: rgb(11 13 16 / 0.7); padding: 0.15rem 0.45rem; border-radius: 4px; pointer-events: none;
+    }
+    .tag.left { left: 0.5rem; }
+    .tag.right { right: 0.5rem; }
+    #reflection.bright { filter: brightness(2.5); }
+
+    details { border-top: 1px solid var(--line); padding: 0.8rem 0; font-size: 0.9rem; color: var(--dim); }
+    details summary { cursor: pointer; color: var(--text); font-family: var(--mono); font-size: 0.85rem; }
+    details p, details ul { margin: 0.6rem 0 0; }
+    details ul { padding-left: 1.2rem; }
+    details a { color: var(--text); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <a class="back" href="../../">&larr; experiments</a>
+    <h1>un<span>reflect</span></h1>
+    <p class="lede">A photo taken through a window is two pictures added together: the scene behind the glass and the reflection on it. This pulls them apart.</p>
+
+    <div class="drop" id="drop">
+      <label class="button" for="file">Choose a photo</label>
+      <input class="visually-hidden" type="file" id="file" accept="image/*">
+      <p>Or drop one here, or paste. The first run downloads a 45&nbsp;MB model; your photo stays on this device.</p>
+    </div>
+
+    <div id="work" hidden>
+      <div class="bar">
+        <label class="field">detail
+          <select id="side">
+            <option value="384">low · fastest</option>
+            <option value="512">medium</option>
+            <option value="768">high</option>
+            <option value="1024">very high</option>
+          </select>
+        </label>
+        <span class="spacer"></span>
+        <label class="button quiet" for="file">Another photo</label>
+      </div>
+      <p class="status" id="status" role="status"></p>
+      <div class="progress" id="progress" hidden><i></i></div>
+
+      <figure>
+        <figcaption>
+          <span>drag to compare</span>
+          <span class="tools"><button class="quiet" id="save-scene" disabled>Save cleaned</button></span>
+        </figcaption>
+        <div class="frame compare pending" id="compare">
+          <canvas id="after" aria-label="Photo with reflections removed"></canvas>
+          <canvas id="before" aria-label="Original photo"></canvas>
+          <span class="tag left">original</span>
+          <span class="tag right">cleaned</span>
+          <div class="divider" id="divider"></div>
+          <input type="range" id="split" min="0" max="100" value="50" step="0.1" aria-label="Comparison position">
+        </div>
+      </figure>
+
+      <figure id="reflection-figure" hidden>
+        <figcaption>
+          <span>reflection only</span>
+          <span class="tools">
+            <label><input type="checkbox" id="bright" checked> brighten</label>
+            <button class="quiet" id="save-reflection">Save reflection</button>
+          </span>
+        </figcaption>
+        <div class="frame"><canvas id="reflection" class="bright" aria-label="The reflection layer on its own"></canvas></div>
+      </figure>
+    </div>
+
+    <details>
+      <summary>How well does it work?</summary>
+      <p>Honestly: sometimes. Splitting one photo into two is guesswork, because countless pairs of pictures add up to the same photo. The model has learned what reflections tend to look like and removes what fits.</p>
+      <ul>
+        <li>Faint or blurry reflections over a well-lit scene come away well.</li>
+        <li>Strong, sharp reflections, such as a bright sky on a car window, mostly stay.</li>
+        <li>The reflection-only picture is dark and rough. "Brighten" only changes how it is shown here; the saved file is as the model produced it.</li>
+        <li>Detail settings give different results, not just sharper ones. If one does little, try another.</li>
+      </ul>
+    </details>
+    <details>
+      <summary>What is running?</summary>
+      <p>The small variant of <a href="https://github.com/mingcv/DSRNet">DSRNet</a> (Hu &amp; Guo, ICCV 2023, Apache-2.0), converted to ONNX and run with <a href="https://onnxruntime.ai/docs/tutorials/web/">ONNX Runtime Web</a>: on the graphics card through WebGPU where the browser has it, otherwise on the processor, which takes much longer.</p>
+      <p>The model sees a shrunken copy of the photo. What it removes from that copy is scaled up and subtracted from the full-size photo, so the cleaned picture keeps its detail.</p>
+      <p>The photo is never uploaded. The page fetches two things: the model from this site and the ONNX Runtime library from the jsDelivr CDN.</p>
+    </details>
+  </div>
+
+  <script>
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const MAX_SIDE = 2560; // working size cap, to keep memory sane on phones
+    const params = new URLSearchParams(location.search);
+    const force = params.get('backend'); // ?backend=wasm or webgpu, for testing
+
+    const drop = $('drop'), work = $('work'), fileInput = $('file'), sideSelect = $('side');
+    const statusEl = $('status'), progress = $('progress'), bar = progress.firstElementChild;
+    const compare = $('compare'), before = $('before'), after = $('after'), reflection = $('reflection');
+    const split = $('split'), divider = $('divider');
+
+    const hasGpu = 'gpu' in navigator && force !== 'wasm';
+    sideSelect.value = hasGpu ? '768' : '512';
+
+    let worker = null;
+    let busy = false;
+    let queued = false;
+    let loaded = false;
+    let timer = 0;
+    let name = 'photo';
+
+    function setStatus(text, isError = false) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle('error', isError);
+    }
+    function setProgress(mode, fraction = 0) {
+      progress.hidden = mode === 'off';
+      progress.classList.toggle('busy', mode === 'busy');
+      bar.style.width = mode === 'bar' ? `${Math.round(fraction * 100)}%` : '';
+    }
+    function ticking(label) {
+      clearInterval(timer);
+      const t0 = performance.now();
+      const show = () => setStatus(`${label} ${Math.round((performance.now() - t0) / 1000)} s`);
+      show();
+      timer = setInterval(show, 1000);
+    }
+
+    function startWorker() {
+      worker = new Worker('worker.js', { type: 'module' });
+      worker.onmessage = ({ data }) => handlers[data.type]?.(data);
+      worker.onerror = () => fail('The model code failed to load. Check your connection and reload the page.');
+    }
+
+    const backendName = (b) => (b === 'webgpu' ? 'graphics card' : 'processor');
+    const handlers = {
+      download({ fraction }) {
+        setStatus(`Downloading the model… ${Math.round(fraction * 45)} of 45 MB`);
+        setProgress('bar', fraction);
+      },
+      preparing() {
+        setStatus('Preparing the model…');
+        setProgress('busy');
+      },
+      running({ backend }) {
+        setProgress('busy');
+        ticking(backend === 'webgpu'
+          ? 'Separating on the graphics card…'
+          : 'Separating on the processor, which can take a minute or more…');
+      },
+      retry({ side }) {
+        sideSelect.value = String(side);
+      },
+      backend({ backend }) {
+        ticking(`The graphics card couldn't run it; retrying on the ${backendName(backend)}…`);
+      },
+      result(r) {
+        clearInterval(timer);
+        after.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.scene), r.W, r.H), 0, 0);
+        reflection.width = r.W; reflection.height = r.H;
+        reflection.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(r.reflection), r.W, r.H), 0, 0);
+        sideSelect.value = String(r.side);
+        compare.classList.remove('pending');
+        $('reflection-figure').hidden = false;
+        $('save-scene').disabled = false;
+        setProgress('off');
+        setStatus(`Done in ${(r.ms / 1000).toFixed(1)} s on the ${backendName(r.backend)}, working at ${r.modelW}×${r.modelH}.`);
+        finish();
+      },
+      error({ message }) {
+        fail(`Couldn't separate this photo: ${message}`);
+      },
+    };
+
+    function finish() {
+      busy = false;
+      loaded = true;
+      if (queued) { queued = false; run(); }
+    }
+    function fail(text) {
+      clearInterval(timer);
+      setProgress('off');
+      setStatus(text, true);
+      busy = false;
+      queued = false;
+      // A failed worker can be left half-initialised; start clean next time.
+      worker?.terminate();
+      worker = null;
+      loaded = false;
+    }
+
+    async function run() {
+      if (busy) { queued = true; return; }
+      busy = true;
+      compare.classList.add('pending');
+      $('save-scene').disabled = true;
+      if (!worker) startWorker();
+      if (!loaded) { setStatus('Downloading the model…'); setProgress('bar', 0); }
+      const bitmap = await createImageBitmap(before);
+      worker.postMessage({ type: 'run', bitmap, side: Number(sideSelect.value), force }, [bitmap]);
+    }
+
+    async function open(file) {
+      if (!file) return;
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(file);
+      } catch {
+        drop.hidden = false; work.hidden = true;
+        drop.querySelector('p').textContent = "This browser couldn't read that file as an image. Try a JPEG or PNG.";
+        return;
+      }
+      name = (file.name || 'photo').replace(/\.[^.]+$/, '');
+      const k = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+      const W = Math.max(1, Math.round(bitmap.width * k)), H = Math.max(1, Math.round(bitmap.height * k));
+      for (const c of [before, after]) { c.width = W; c.height = H; }
+      before.getContext('2d').drawImage(bitmap, 0, 0, W, H);
+      after.getContext('2d').drawImage(bitmap, 0, 0, W, H);
+      bitmap.close();
+      // Fit the frame inside the viewport height without distorting the photo.
+      const fit = `min(100%, calc(72vh * ${W} / ${H}))`;
+      compare.style.width = fit;
+      reflection.parentElement.style.width = fit;
+      $('reflection-figure').hidden = true;
+      drop.hidden = true; work.hidden = false;
+      setSplit(50);
+      run();
+    }
+
+    function setSplit(p) {
+      split.value = p;
+      before.style.clipPath = `inset(0 ${100 - p}% 0 0)`;
+      divider.style.left = `${p}%`;
+    }
+    split.addEventListener('input', () => setSplit(Number(split.value)));
+
+    function save(canvas, suffix) {
+      canvas.toBlob((blob) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `${name}-${suffix}.png`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      }, 'image/png');
+    }
+    $('save-scene').addEventListener('click', () => save(after, 'cleaned'));
+    $('save-reflection').addEventListener('click', () => save(reflection, 'reflection'));
+    $('bright').addEventListener('change', (e) => reflection.classList.toggle('bright', e.target.checked));
+
+    sideSelect.addEventListener('change', run);
+    fileInput.addEventListener('change', () => { open(fileInput.files[0]); fileInput.value = ''; });
+    addEventListener('paste', (e) => {
+      const file = [...(e.clipboardData?.files || [])].find((f) => f.type.startsWith('image/'));
+      if (file) open(file);
+    });
+    addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+    addEventListener('dragleave', () => drop.classList.remove('over'));
+    addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.classList.remove('over');
+      open(e.dataTransfer.files[0]);
+    });
+  })();
+  </script>
+</body>
+</html>
